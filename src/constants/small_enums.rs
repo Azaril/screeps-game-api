@@ -561,6 +561,7 @@ impl Density {
 /// Translates `ORDER_*` constants.
 #[wasm_bindgen]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Sequence)]
+#[serde(rename_all = "lowercase")]
 pub enum OrderType {
     Sell = "sell",
     Buy = "buy",

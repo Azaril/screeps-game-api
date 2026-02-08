@@ -2,6 +2,7 @@
 //!
 //! [Screeps documentation](https://docs.screeps.com/api/#Game-market)
 use js_sys::{Array, JsString, Object};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::{
@@ -10,6 +11,49 @@ use crate::{
     local::{LodashFilter, RoomName},
     prelude::*,
 };
+
+/// Typed parameters for creating a new market order via
+/// [`create_order`].
+///
+/// Corresponds to the `params` object accepted by
+/// [`Game.market.createOrder`](https://docs.screeps.com/api/#Game.market.createOrder).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateOrderParams {
+    /// Whether this is a buy or sell order.
+    #[serde(rename = "type")]
+    pub order_type: OrderType,
+    /// The resource to trade. Can be a regular resource or an intershard
+    /// (account-bound) resource.
+    pub resource_type: MarketResourceType,
+    /// The price per unit in credits. Can be a decimal number.
+    pub price: f64,
+    /// The total amount of resources to be traded.
+    pub total_amount: u32,
+    /// The room where the order will be created. Must contain a terminal you
+    /// own. Not required for account-bound (intershard) resources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_name: Option<RoomName>,
+}
+
+impl CreateOrderParams {
+    /// Create parameters for a new market order.
+    pub fn new(
+        order_type: OrderType,
+        resource_type: MarketResourceType,
+        price: f64,
+        total_amount: u32,
+        room_name: Option<RoomName>,
+    ) -> Self {
+        Self {
+            order_type,
+            resource_type,
+            price,
+            total_amount,
+            room_name,
+        }
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {
@@ -38,7 +82,7 @@ extern "C" {
     fn change_order_price(order_id: &JsString, new_price: f64) -> i8;
 
     #[wasm_bindgen(js_namespace = ["Game"], js_class = "market", static_method_of = Market, js_name = createOrder)]
-    fn create_order(order_parameters: &Object) -> i8;
+    fn create_order(order_parameters: &JsValue) -> i8;
 
     #[wasm_bindgen(js_namespace = ["Game"], js_class = "market", static_method_of = Market, js_name = deal)]
     fn deal(order_id: &JsString, amount: u32, room_name: Option<&JsString>) -> i8;
@@ -99,7 +143,6 @@ pub fn orders_jsstring() -> JsHashMap<JsString, MyOrder> {
     Market::orders().into()
 }
 
-// todo maybe just implement a native version of this instead?
 /// Get the amount of energy required to send a given amount of any resource
 /// from one room to another.  See [`TERMINAL_SEND_COST_SCALE`] for
 /// information about the calculation.
@@ -107,8 +150,10 @@ pub fn orders_jsstring() -> JsHashMap<JsString, MyOrder> {
 /// [Screeps documentation](https://docs.screeps.com/api/#Game.market.calcTransactionCost)
 ///
 /// [`TERMINAL_SEND_COST_SCALE`]: crate::constants::TERMINAL_SEND_COST_SCALE
-pub fn calc_transaction_cost(amount: u32, room_1: &JsString, room_2: &JsString) -> u32 {
-    Market::calc_transaction_cost(amount, room_1, room_2)
+pub fn calc_transaction_cost(amount: u32, room_1: RoomName, room_2: RoomName) -> u32 {
+    let room_1: JsString = room_1.into();
+    let room_2: JsString = room_2.into();
+    Market::calc_transaction_cost(amount, &room_1, &room_2)
 }
 
 /// Cancel one of your existing orders on the market, without refunding
@@ -133,12 +178,13 @@ pub fn change_order_price(
     ChangeOrderPriceErrorCode::result_from_i8(Market::change_order_price(order_id, new_price))
 }
 
-// todo type to serialize call options into
 /// Create a new order on the market.
 ///
 /// [Screeps documentation](https://docs.screeps.com/api/#Game.market.createOrder)
-pub fn create_order(order_parameters: &Object) -> Result<(), CreateOrderErrorCode> {
-    CreateOrderErrorCode::result_from_i8(Market::create_order(order_parameters))
+pub fn create_order(params: &CreateOrderParams) -> Result<(), CreateOrderErrorCode> {
+    let js_params =
+        serde_wasm_bindgen::to_value(params).expect("expected to serialize CreateOrderParams");
+    CreateOrderErrorCode::result_from_i8(Market::create_order(&js_params))
 }
 
 /// Execute a trade on an order on the market. Name of a room with a
@@ -195,10 +241,8 @@ pub fn get_history(resource: Option<ResourceType>) -> Vec<OrderHistoryRecord> {
 /// format as returned by [`get_all_orders`]
 ///
 /// [Screeps documentation](https://docs.screeps.com/api/#Game.market.getOrderById)
-pub fn get_order_by_id(order_id: &str) -> Option<Order> {
-    let order_id: JsString = order_id.into();
-
-    Market::get_order_by_id(&order_id)
+pub fn get_order_by_id(order_id: &JsString) -> Option<Order> {
+    Market::get_order_by_id(order_id)
 }
 
 #[wasm_bindgen]
@@ -207,8 +251,8 @@ extern "C" {
     #[wasm_bindgen]
     #[derive(Debug)]
     pub type Order;
-    /// The order ID, which can be used to retrieve the order, or execute a
-    /// trade using [`MarketInfo::deal`].
+    /// The order ID as a [`JsString`], which can be used to retrieve the
+    /// order, or execute a trade using [`deal`].
     #[wasm_bindgen(method, getter)]
     pub fn id(this: &Order) -> JsString;
     /// Tick of order creation, `None` for intershard orders.
@@ -241,7 +285,28 @@ extern "C" {
     pub fn price(this: &Order) -> f64;
 }
 
-// todo docs
+impl Order {
+    /// The order ID as a Rust [`String`].
+    pub fn id_str(&self) -> String {
+        self.id().into()
+    }
+
+    /// The room name parsed as a [`RoomName`], or `None` for intershard
+    /// orders.
+    pub fn room_name_local(&self) -> Option<RoomName> {
+        self.room_name().map(|name| {
+            name.try_into()
+                .expect("expected valid room name on order")
+        })
+    }
+}
+
+impl JsCollectionFromValue for Order {
+    fn from_value(val: JsValue) -> Self {
+        val.unchecked_into()
+    }
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen]
@@ -279,13 +344,48 @@ extern "C" {
     pub fn order(this: &Transaction) -> Option<TransactionOrder>;
 }
 
+impl Transaction {
+    /// The transaction ID as a Rust [`String`].
+    pub fn transaction_id_str(&self) -> String {
+        self.transaction_id().into()
+    }
+
+    /// The source room parsed as a [`RoomName`].
+    pub fn from_room(&self) -> RoomName {
+        self.from()
+            .try_into()
+            .expect("expected valid room name for transaction source")
+    }
+
+    /// The destination room parsed as a [`RoomName`].
+    pub fn to_room(&self) -> RoomName {
+        self.to()
+            .try_into()
+            .expect("expected valid room name for transaction destination")
+    }
+}
+
+impl JsCollectionFromValue for Transaction {
+    fn from_value(val: JsValue) -> Self {
+        val.unchecked_into()
+    }
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen]
     #[derive(Debug)]
     pub type Player;
+    /// The player's username as a [`JsString`].
     #[wasm_bindgen(method, getter)]
     pub fn username(this: &Player) -> JsString;
+}
+
+impl Player {
+    /// The player's username as a Rust [`String`].
+    pub fn username_str(&self) -> String {
+        self.username().into()
+    }
 }
 
 #[wasm_bindgen]
@@ -299,6 +399,13 @@ extern "C" {
     pub fn order_type(this: &TransactionOrder) -> OrderType;
     #[wasm_bindgen(method, getter)]
     pub fn price(this: &TransactionOrder) -> f64;
+}
+
+impl TransactionOrder {
+    /// The order ID as a Rust [`String`].
+    pub fn id_str(&self) -> String {
+        self.id().into()
+    }
 }
 
 #[wasm_bindgen]
@@ -334,6 +441,22 @@ extern "C" {
     pub fn price(this: &MyOrder) -> f64;
 }
 
+impl MyOrder {
+    /// The order ID as a Rust [`String`].
+    pub fn id_str(&self) -> String {
+        self.id().into()
+    }
+
+    /// The room name parsed as a [`RoomName`], or `None` for intershard
+    /// orders.
+    pub fn room_name_local(&self) -> Option<RoomName> {
+        self.room_name().map(|name| {
+            name.try_into()
+                .expect("expected valid room name on order")
+        })
+    }
+}
+
 impl JsCollectionFromValue for MyOrder {
     fn from_value(val: JsValue) -> Self {
         val.unchecked_into()
@@ -360,4 +483,17 @@ extern "C" {
     pub fn avg_price(this: &OrderHistoryRecord) -> f64;
     #[wasm_bindgen(method, getter = stddevPrice)]
     pub fn stddev_price(this: &OrderHistoryRecord) -> f64;
+}
+
+impl OrderHistoryRecord {
+    /// The calendar date as a Rust [`String`], e.g. "2018-12-31".
+    pub fn date_str(&self) -> String {
+        self.date().into()
+    }
+}
+
+impl JsCollectionFromValue for OrderHistoryRecord {
+    fn from_value(val: JsValue) -> Self {
+        val.unchecked_into()
+    }
 }
